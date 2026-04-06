@@ -1,5 +1,6 @@
 Multimodal Research Intelligence
 A **Local AI Research Assistant** that performs high-fidelity document analysis and cross-paper synthesis using **Retrieval-Augmented Generation (RAG)** and **Llama 3**.
+Link: https://multimodal-rag-research-assistant.streamlit.app/
 
 No API billing. 100% Private. Research-ready.
 
