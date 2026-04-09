@@ -1,6 +1,6 @@
 __import__('pysqlite3')
-import os
 import sys
+import os
 sys.modules['sqlite3'] = sys.modules.pop('pysqlite3')
 
 import streamlit as st
@@ -13,17 +13,18 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 
+# 1. Page Config
 st.set_page_config(page_title="New Covenant | Research Intelligence", layout="wide")
 st.title("New Covenant Research Intelligence")
 
-# 1. Access the Secret Key
+# 2. Access the Secret Key
 if "GROQ_API_KEY" in st.secrets:
     GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
 else:
-    st.error("Please add GROQ_API_KEY to your Space Secrets!")
+    st.error("Please add GROQ_API_KEY to your Streamlit Secrets!")
     st.stop()
 
-# 2. Initialize Models
+# 3. Initialize Models
 embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
 llm = ChatGroq(
     temperature=0,
@@ -31,7 +32,7 @@ llm = ChatGroq(
     model_name="llama-3.1-8b-instant"
 )
 
-# 3. Sidebar for Uploads + Info Panel
+# 4. Sidebar for Uploads + Info Panel
 with st.sidebar:
     st.header("Document Center")
 
@@ -47,7 +48,6 @@ with st.sidebar:
                 os.makedirs("temp")
 
             all_docs = []
-
             for f in uploaded_files:
                 path = f"temp/{f.name}"
                 with open(path, "wb") as file:
@@ -55,6 +55,7 @@ with st.sidebar:
 
                 loader = PyPDFLoader(path)
                 all_docs.extend(loader.load())
+                os.remove(path) # Clean up file after loading to save space
 
             splits = RecursiveCharacterTextSplitter(
                 chunk_size=1000,
@@ -66,14 +67,13 @@ with st.sidebar:
                 embedding=embeddings,
                 persist_directory="./chroma_db"
             )
-
             st.success("Indexing Complete!")
+        else:
+            st.warning("Please upload at least one PDF.")
 
-    # --- NEW INFO SECTION ---
     st.divider()
     st.info("""
     **About New Covenant**
-
     This Research Assistant uses:
     - **LLM:** Llama 3.1 (via Groq)
     - **Vector DB:** ChromaDB
@@ -82,7 +82,7 @@ with st.sidebar:
     *Upload a PDF to begin grounded research.*
     """)
 
-# 4. Chat Interface
+# 5. Chat Interface
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -92,36 +92,38 @@ for m in st.session_state.messages:
 
 if prompt := st.chat_input("Ask a cross-document query..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
-
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        vectorstore = Chroma(
-            persist_directory="./chroma_db",
-            embedding_function=embeddings
-        )
+        # Check if DB exists before querying
+        if os.path.exists("./chroma_db"):
+            vectorstore = Chroma(
+                persist_directory="./chroma_db",
+                embedding_function=embeddings
+            )
 
-        retriever = vectorstore.as_retriever(search_kwargs={"k": 10})
+            retriever = vectorstore.as_retriever(search_kwargs={"k": 10})
 
-        template = """Answer based ONLY on context:
+            template = """Answer based ONLY on context:
 {context}
 
 Question: {question}
 """
+            prompt_tmpl = ChatPromptTemplate.from_template(template)
 
-        prompt_tmpl = ChatPromptTemplate.from_template(template)
+            chain = (
+                {"context": retriever, "question": RunnablePassthrough()}
+                | prompt_tmpl
+                | llm
+                | StrOutputParser()
+            )
 
-        chain = (
-            {"context": retriever, "question": RunnablePassthrough()}
-            | prompt_tmpl
-            | llm
-            | StrOutputParser()
-        )
-
-        response = chain.invoke(prompt)
-
-        st.markdown(response)
+            response = chain.invoke(prompt)
+            st.markdown(response)
+        else:
+            response = "The database is currently empty. Please upload and index research documents in the sidebar first!"
+            st.warning(response)
 
         st.session_state.messages.append({
             "role": "assistant",
