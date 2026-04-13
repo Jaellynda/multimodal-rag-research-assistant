@@ -9,3 +9,5 @@ langchain-huggingface
 langchain-text-splitters
 pypdf
 sentence-transformers
+torch
+transformers
