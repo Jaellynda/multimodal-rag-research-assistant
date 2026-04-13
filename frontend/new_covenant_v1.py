@@ -1,6 +1,7 @@
 __import__('pysqlite3')
 import sys
 import os
+import shutil # Needed for clearing the DB
 sys.modules['sqlite3'] = sys.modules.pop('pysqlite3')
 
 import streamlit as st
@@ -35,52 +36,58 @@ llm = ChatGroq(
 # 4. Sidebar for Uploads + Info Panel
 with st.sidebar:
     st.header("Document Center")
-
+    
+    # PDF limit validation (Max 5)
     uploaded_files = st.file_uploader(
-        "Upload Research PDFs",
+        "Upload Research PDFs (Max 5)",
         type="pdf",
         accept_multiple_files=True
     )
 
     if st.button("Index Documents"):
         if uploaded_files:
-            if not os.path.exists("temp"):
-                os.makedirs("temp")
+            if len(uploaded_files) > 5:
+                st.error("Please limit uploads to 5 PDFs.")
+            else:
+                with st.spinner("Clearing old data and indexing new research..."):
+                    # FIX 1: Clear old Chroma DB for a fresh session
+                    if os.path.exists("./chroma_db"):
+                        shutil.rmtree("./chroma_db")
+                    
+                    if not os.path.exists("temp"):
+                        os.makedirs("temp")
 
-            all_docs = []
-            for f in uploaded_files:
-                path = f"temp/{f.name}"
-                with open(path, "wb") as file:
-                    file.write(f.getvalue())
+                    all_docs = []
+                    for f in uploaded_files:
+                        path = f"temp/{f.name}"
+                        with open(path, "wb") as file:
+                            file.write(f.getvalue())
 
-                loader = PyPDFLoader(path)
-                all_docs.extend(loader.load())
-                os.remove(path) # Clean up file after loading to save space
+                        loader = PyPDFLoader(path)
+                        all_docs.extend(loader.load())
+                        os.remove(path)
 
-            splits = RecursiveCharacterTextSplitter(
-                chunk_size=1000,
-                chunk_overlap=100
-            ).split_documents(all_docs)
+                    # FIX: Increased overlap for better context (100 -> 200)
+                    splits = RecursiveCharacterTextSplitter(
+                        chunk_size=1000,
+                        chunk_overlap=200
+                    ).split_documents(all_docs)
 
-            Chroma.from_documents(
-                documents=splits,
-                embedding=embeddings,
-                persist_directory="./chroma_db"
-            )
-            st.success("Indexing Complete!")
+                    Chroma.from_documents(
+                        documents=splits,
+                        embedding=embeddings,
+                        persist_directory="./chroma_db"
+                    )
+                    st.success(f"Indexed {len(uploaded_files)} documents successfully!")
         else:
             st.warning("Please upload at least one PDF.")
 
+    if st.button("Clear Chat History"):
+        st.session_state.messages = []
+        st.rerun()
+
     st.divider()
-    st.info("""
-    **About New Covenant**
-    This Research Assistant uses:
-    - **LLM:** Llama 3.1 (via Groq)
-    - **Vector DB:** ChromaDB
-    - **Framework:** LangChain
-    
-    *Upload a PDF to begin grounded research.*
-    """)
+    st.info("Currently processing PDFs using Llama 3.1 & ChromaDB.")
 
 # 5. Chat Interface
 if "messages" not in st.session_state:
@@ -96,36 +103,45 @@ if prompt := st.chat_input("Ask a cross-document query..."):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        # Check if DB exists before querying
         if os.path.exists("./chroma_db"):
-            vectorstore = Chroma(
-                persist_directory="./chroma_db",
-                embedding_function=embeddings
-            )
+            with st.spinner("Analyzing sources..."):
+                vectorstore = Chroma(
+                    persist_directory="./chroma_db",
+                    embedding_function=embeddings
+                )
+                
+                # FIX 3: Get sources and build stronger prompt
+                retriever = vectorstore.as_retriever(search_kwargs={"k": 5})
+                
+                # Stronger Prompt to prevent hallucination
+                template = """You are a professional research assistant. 
+                Answer the question strictly using the provided context. 
+                If the answer is not in the context, say 'I don't have enough information in the current documents.'
+                
+                Context:
+                {context}
 
-            retriever = vectorstore.as_retriever(search_kwargs={"k": 10})
+                Question: {question}
+                """
+                prompt_tmpl = ChatPromptTemplate.from_template(template)
 
-            template = """Answer based ONLY on context:
-{context}
+                chain = (
+                    {"context": retriever, "question": RunnablePassthrough()}
+                    | prompt_tmpl
+                    | llm
+                    | StrOutputParser()
+                )
 
-Question: {question}
-"""
-            prompt_tmpl = ChatPromptTemplate.from_template(template)
-
-            chain = (
-                {"context": retriever, "question": RunnablePassthrough()}
-                | prompt_tmpl
-                | llm
-                | StrOutputParser()
-            )
-
-            response = chain.invoke(prompt)
-            st.markdown(response)
+                response = chain.invoke(prompt)
+                
+                # CITATION LOGIC: Extract unique source names
+                retrieved_docs = retriever.invoke(prompt)
+                sources = set([d.metadata.get("source", "Unknown").split('/')[-1] for d in retrieved_docs])
+                
+                full_response = f"{response}\n\n**Sources:** {', '.join(sources)}"
+                st.markdown(full_response)
         else:
-            response = "The database is currently empty. Please upload and index research documents in the sidebar first!"
-            st.warning(response)
+            full_response = "The database is empty. Please upload and index documents first."
+            st.warning(full_response)
 
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": response
-        })
+        st.session_state.messages.append({"role": "assistant", "content": full_response})
