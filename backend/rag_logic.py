@@ -1,5 +1,7 @@
+import os
+from langchain_groq import ChatGroq  # Replaces OllamaLLM
+from langchain_huggingface import HuggingFaceEmbeddings  # Replaces OllamaEmbeddings
 from langchain_chroma import Chroma
-from langchain_ollama import OllamaEmbeddings, OllamaLLM
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.prompts import ChatPromptTemplate
