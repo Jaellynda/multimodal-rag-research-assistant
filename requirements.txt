@@ -1,7 +1,7 @@
-pysqlite3-binary
+pysqlite3-binary; sys_platform == "linux"
 protobuf==4.25.3
 streamlit
-langchain
+langchain-core
 langchain-community
 langchain-chroma
 langchain-groq
@@ -9,5 +9,8 @@ langchain-huggingface
 langchain-text-splitters
 pypdf
 sentence-transformers
-torch
-transformers
+fastapi
+uvicorn
+python-multipart
+requests
+pytest

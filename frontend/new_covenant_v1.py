@@ -1,147 +1,128 @@
-__import__('pysqlite3')
-import sys
+"""New Covenant Research Intelligence — Streamlit app (this is the deployed entry point).
+
+Run locally:  streamlit run frontend/new_covenant_v1.py
+"""
+
 import os
-import shutil # Needed for clearing the DB
-sys.modules['sqlite3'] = sys.modules.pop('pysqlite3')
+import sys
+import tempfile
 
-import streamlit as st
-from langchain_groq import ChatGroq
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_chroma import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnablePassthrough
-from langchain_core.output_parsers import StrOutputParser
+# Streamlit Community Cloud ships an old sqlite3; Chroma needs a newer one.
+try:
+    __import__("pysqlite3")
+    sys.modules["sqlite3"] = sys.modules.pop("pysqlite3")
+except ImportError:
+    pass
 
-# 1. Page Config
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import streamlit as st  # noqa: E402
+
+from backend.rag_logic import LLM_MODEL, RAGAssistant, default_embeddings, default_llm, format_sources  # noqa: E402
+
+MAX_FILES = 5
+
 st.set_page_config(page_title="New Covenant | Research Intelligence", layout="wide")
 st.title("New Covenant Research Intelligence")
+st.caption("Ask questions across your research papers. Every answer cites the file and page it came from.")
 
-# 2. Access the Secret Key
-if "GROQ_API_KEY" in st.secrets:
-    GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
-else:
-    st.error("Please add GROQ_API_KEY to your Streamlit Secrets!")
+try:
+    api_key = st.secrets.get("GROQ_API_KEY")
+except Exception:  # no secrets.toml when running locally
+    api_key = None
+api_key = api_key or os.getenv("GROQ_API_KEY")
+if not api_key:
+    st.error("Add GROQ_API_KEY to Streamlit secrets or your environment to enable answers.")
     st.stop()
 
-# 3. Initialize Models
-embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-llm = ChatGroq(
-    temperature=0,
-    groq_api_key=GROQ_API_KEY,
-    model_name="llama-3.1-8b-instant"
-)
 
-# 4. Sidebar for Uploads + Info Panel
+@st.cache_resource
+def shared_embeddings():
+    # The embedding model is read-only, so one copy is shared by every session.
+    return default_embeddings()
+
+
+@st.cache_resource
+def shared_llm(key: str):
+    return default_llm(key)
+
+
+# One vector store per browser session, so different users' uploads never mix.
+if "assistant" not in st.session_state:
+    st.session_state.assistant = RAGAssistant(embeddings=shared_embeddings(), llm=shared_llm(api_key))
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+assistant: RAGAssistant = st.session_state.assistant
+
 with st.sidebar:
     st.header("Document Center")
-    
-    # PDF limit validation (Max 5)
     uploaded_files = st.file_uploader(
-        "Upload Research PDFs (Max 5)",
-        type="pdf",
-        accept_multiple_files=True
+        f"Upload research PDFs (max {MAX_FILES})", type="pdf", accept_multiple_files=True
     )
 
-    if st.button("Index Documents"):
-        if uploaded_files:
-            if len(uploaded_files) > 5:
-                st.error("Please limit uploads to 5 PDFs.")
-            else:
-                with st.spinner("Clearing old data and indexing new research..."):
-                    # FIX 1: Clear old Chroma DB for a fresh session
-                    if os.path.exists("./chroma_db"):
-                        shutil.rmtree("./chroma_db")
-                    
-                    if not os.path.exists("temp"):
-                        os.makedirs("temp")
-
-                    all_docs = []
-                    for f in uploaded_files:
-                        path = f"temp/{f.name}"
-                        with open(path, "wb") as file:
-                            file.write(f.getvalue())
-
-                        loader = PyPDFLoader(path)
-                        all_docs.extend(loader.load())
-                        os.remove(path)
-
-                    # FIX: Increased overlap for better context (100 -> 200)
-                    splits = RecursiveCharacterTextSplitter(
-                        chunk_size=1000,
-                        chunk_overlap=200
-                    ).split_documents(all_docs)
-
-                    Chroma.from_documents(
-                        documents=splits,
-                        embedding=embeddings,
-                        persist_directory="./chroma_db"
-                    )
-                    st.success(f"Indexed {len(uploaded_files)} documents successfully!")
-        else:
+    if st.button("Index documents", type="primary"):
+        if not uploaded_files:
             st.warning("Please upload at least one PDF.")
+        elif len(uploaded_files) > MAX_FILES:
+            st.error(f"Please limit uploads to {MAX_FILES} PDFs.")
+        else:
+            with st.spinner("Indexing..."):
+                assistant.reset()
+                with tempfile.TemporaryDirectory() as tmp:
+                    paths, names = [], []
+                    for f in uploaded_files:
+                        path = os.path.join(tmp, os.path.basename(f.name))
+                        with open(path, "wb") as out:
+                            out.write(f.getvalue())
+                        paths.append(path)
+                        names.append(f.name)
+                    try:
+                        n_chunks = assistant.ingest_pdfs(paths, display_names=names)
+                        st.success(f"Indexed {len(names)} document(s) into {n_chunks} passages.")
+                    except ValueError as exc:
+                        st.error(str(exc))
 
-    if st.button("Clear Chat History"):
+    if assistant.documents:
+        st.markdown("**Indexed:**\n" + "\n".join(f"- {d}" for d in assistant.documents))
+
+    mode = st.radio(
+        "Mode",
+        options=["answer", "compare"],
+        format_func=lambda m: {"answer": "Answer a question", "compare": "Compare papers"}[m],
+        help="Compare mode retrieves more passages and asks the model to contrast sources.",
+    )
+
+    if st.button("Clear chat"):
         st.session_state.messages = []
         st.rerun()
 
     st.divider()
-    st.info("Currently processing PDFs using Llama 3.1 & ChromaDB.")
-
-# 5. Chat Interface
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+    st.caption(
+        f"Embeddings: all-MiniLM-L6-v2 (runs in the app) · Vector store: Chroma · LLM: {LLM_MODEL} on Groq. "
+        "Retrieved passages are sent to Groq to generate answers."
+    )
 
 for m in st.session_state.messages:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
 
-if prompt := st.chat_input("Ask a cross-document query..."):
+if prompt := st.chat_input("Ask a question about your papers..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        if os.path.exists("./chroma_db"):
-            with st.spinner("Analyzing sources..."):
-                vectorstore = Chroma(
-                    persist_directory="./chroma_db",
-                    embedding_function=embeddings
-                )
-                
-                # FIX 3: Get sources and build stronger prompt
-                retriever = vectorstore.as_retriever(search_kwargs={"k": 5})
-                
-                # Stronger Prompt to prevent hallucination
-                template = """You are a professional research assistant. 
-                Answer the question strictly using the provided context. 
-                If the answer is not in the context, say 'I don't have enough information in the current documents.'
-                
-                Context:
-                {context}
-
-                Question: {question}
-                """
-                prompt_tmpl = ChatPromptTemplate.from_template(template)
-
-                chain = (
-                    {"context": retriever, "question": RunnablePassthrough()}
-                    | prompt_tmpl
-                    | llm
-                    | StrOutputParser()
-                )
-
-                response = chain.invoke(prompt)
-                
-                # CITATION LOGIC: Extract unique source names
-                retrieved_docs = retriever.invoke(prompt)
-                sources = set([d.metadata.get("source", "Unknown").split('/')[-1] for d in retrieved_docs])
-                
-                full_response = f"{response}\n\n**Sources:** {', '.join(sources)}"
-                st.markdown(full_response)
+        if not assistant.is_ready:
+            reply = "No documents indexed yet. Upload and index PDFs in the sidebar first."
+            st.warning(reply)
         else:
-            full_response = "The database is empty. Please upload and index documents first."
-            st.warning(full_response)
+            with st.spinner("Reading sources..."):
+                result = assistant.ask(prompt, mode=mode)
+            reply = f"{result['answer']}\n\n**Sources:** {format_sources(result['sources'])}"
+            st.markdown(reply)
+            with st.expander("Retrieved passages"):
+                for p in result["passages"]:
+                    st.markdown(f"**[{p['n']}] {p['source']}, p.{p['page']}**")
+                    st.text(p["text"][:700])
 
-        st.session_state.messages.append({"role": "assistant", "content": full_response})
+    st.session_state.messages.append({"role": "assistant", "content": reply})

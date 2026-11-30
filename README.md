@@ -1,144 +1,95 @@
-Multimodal Research Intelligence
-A **Local AI Research Assistant** that performs high-fidelity document analysis and cross-paper synthesis using **Retrieval-Augmented Generation (RAG)** and **Llama 3**.
-Link: https://multimodal-rag-research-assistant.streamlit.app/
+# New Covenant: Research Intelligence
 
-No API billing. 100% Private. Research-ready.
+![tests](https://github.com/Jaellynda/multimodal-rag-research-assistant/actions/workflows/tests.yml/badge.svg)
 
----
+A research assistant that answers questions across several academic papers at once and **cites the file and page** behind every answer. It uses Retrieval-Augmented Generation (RAG): the model answers from passages retrieved from your PDFs rather than from memory.
 
-## Quick Demo
-![Demo](demo.gif) 
+**Live app:** https://multimodal-rag-research-assistant.streamlit.app/
 
+<img width="3024" height="1624" alt="New Covenant app screenshot" src="https://github.com/user-attachments/assets/c5e04145-5899-49b3-9d41-9269b7f30039" />
 
+## Why
 
-Ask complex queries about research papers and receive grounded, deterministic explanations.
+LLMs write convincing text even when they're wrong. For research work, an answer is only useful if you can check where it came from. This project limits the model to retrieved passages, numbers those passages, asks the model to cite them, and shows the passages next to the answer so the reader can verify every claim.
 
-**Example Query:**
-> "How does predictive forgetting optimize neural generalization according to the SURE framework?"
+## Features
 
-**Answer:**
-> "Predictive forgetting allows the system to shed episodic noise while retaining the conceptual gist, preventing catastrophic interference during consolidation."
+- **Multi-document Q&A:** upload up to 5 PDFs and ask questions across all of them.
+- **Compare mode:** retrieves more passages and asks the model to set out agreements, conflicts, and perspectives unique to one paper.
+- **Page-level citations:** each answer lists `file (p. N)` and includes an expandable panel with the exact passages used.
+- **Refuses to guess:** if the passages don't contain the answer, the model is instructed to say so.
+- **Per-session isolation:** each browser session gets its own in-memory vector store, so one user's uploads never show up in another user's answers.
 
----
+## How it works
 
-## Project Motivation
-Large Language Models (LLMs) are fluent but prone to hallucination. **New Covenant** explores RAG as a solution to ground AI responses in verified academic data, providing a tool that mimics human cognitive consolidation.
+```
+PDF ─► PyPDFLoader (one Document per page)
+    ─► RecursiveCharacterTextSplitter (1000 chars, 200 overlap)
+    ─► all-MiniLM-L6-v2 embeddings (384-d, computed locally)
+    ─► Chroma vector store
 
----
-## Technical Deep Dive: How the RAG Engine Works
+Question ─► top-k similar chunks (k=5 answer, k=8 compare)
+         ─► numbered passages + prompt ─► Llama 3.1 8B (Groq) ─► answer [n] + sources
+```
 
-This project implements a sophisticated **Retrieval-Augmented Generation (RAG)** pipeline designed to minimize LLM hallucinations by grounding responses in a local vector database.
+All the RAG logic lives in one module, [`backend/rag_logic.py`](backend/rag_logic.py), shared by the Streamlit app and the REST API. Retrieval runs once per question, and the same passages feed both the prompt and the citation list, so the sources shown are exactly what the model saw.
 
-### 1. Semantic Chunking & Embedding
-Standard text splitting often breaks sentences in half, losing context. This system uses `RecursiveCharacterTextSplitter` to maintain semantic integrity. Each chunk is then transformed into a **384-dimensional vector** using neural embeddings.
+**Privacy note:** embeddings are computed inside the app, but the retrieved passages and your question are sent to [Groq](https://groq.com) to generate the answer. Don't upload documents you can't share with a third-party API.
 
+## Project structure
 
+```
+backend/
+  rag_logic.py         # Core pipeline: ingest, retrieve, prompt, cite
+  main.py              # FastAPI service (upload / query / reset)
+frontend/
+  new_covenant_v1.py   # Streamlit app (deployed version, self-contained)
+  app.py               # Streamlit client that talks to the FastAPI service
+tests/
+  test_rag_logic.py    # Runs the pipeline with fake embeddings + fake LLM
+```
 
-### 2. Vector Storage & Retrieval
-The high-dimensional vectors are stored in **ChromaDB**. When a query is made:
-- The query itself is embedded into a vector.
-- We perform a **Cosine Similarity Search** to find the "Nearest Neighbors" in the vector space.
-- This allows the system to find relevant information even if the exact keywords don't match.
+## Run locally
 
-### 3. The LCEL Synthesis Chain
-Using **LangChain Expression Language (LCEL)**, the system follows a strict execution logic:
-`Context + Question -> Prompt Template -> Llama 3 -> Parsed Answer`
+```bash
+pip install -r requirements.txt
+export GROQ_API_KEY=...            # free key from console.groq.com
+streamlit run frontend/new_covenant_v1.py
+```
 
-By enforcing this "Context-Only" rule in the system prompt, we ensure the AI acts as a reliable research assistant rather than a creative writer.
+Or run as an API plus a thin client:
 
-## System Architecture
-The system utilizes a decoupled microservices architecture to ensure scalability and local performance.
+```bash
+uvicorn backend.main:app --reload
+streamlit run frontend/app.py
+```
 
-1. **Ingestion:** Research PDFs are decomposed into semantic chunks.  
-2. **Vectorization:** Text is converted to high-dimensional embeddings.  
-3. **Retrieval:** Semantic search identifies relevant context via ChromaDB.  
-4. **Synthesis:** Meta Llama 3 synthesizes a grounded response via LCEL.  
+API docs are at `http://127.0.0.1:8000/docs`.
 
----
+## Tests
 
----
-## Tech Stack
+```bash
+pytest -q
+```
 
-### Backend & Logic
-- **Python / FastAPI:** High-performance asynchronous API layer.  
-- **LangChain v1.0:** Advanced orchestration using LCEL (LangChain Expression Language).  
-- **Ollama:** Local inference engine for Meta Llama 3.  
+The tests run the full ingest → retrieve → prompt → cite path with LangChain's fake embedding and chat models, so they need no API key or model download. GitHub Actions runs them on every push.
 
-### Data & Search
-- **ChromaDB:** Vector database for semantic indexing and persistence.  
-- **PyPDF:** Robust document parsing and metadata extraction.  
+## Tech stack
 
-### Frontend
-- **Streamlit:** Minimalist, high-end research interface.  
+Python · LangChain (LCEL) · Chroma · Hugging Face sentence-transformers · Groq (Llama 3.1 8B Instant) · Streamlit · FastAPI
 
----
+## What I learned
 
-<img width="3024" height="1624" alt="image" src="https://github.com/user-attachments/assets/c5e04145-5899-49b3-9d41-9269b7f30039" />
+- Composing retrieval and generation with LCEL, and why retrieving once and reusing the result keeps citations honest.
+- Managing vector-store lifetime in a multi-user web app, where a shared on-disk store leaks data between users.
+- Prompting for grounded answers: numbered passages, explicit citation format, and an explicit "not enough information" fallback.
 
+## Roadmap
 
-## How it Works: The RAG Pipeline
-
-### 1. Document Processing
-Research papers are processed using a `RecursiveCharacterTextSplitter`, ensuring that semantic context is preserved across chunk boundaries.
-
-### 2. Neural Embedding
-Each chunk is embedded into a vector space. Unlike keyword search, this allows the AI to understand concepts (e.g., "Memory Consolidation" matches with "Neural Stability").
-
-### 3. LCEL Synthesis
-Using the modern Pipe Operator (`|`), the system pipes the retrieved context directly into a constrained Llama 3 prompt, ensuring the model only speaks from the provided data.
-
----
-
-## What I Learned
-- Orchestrating LCEL: Moving beyond legacy chains to custom, pipe-based LLM logic.  
-- Vector Database Management: Handling persistence and retrieval efficiency in ChromaDB.  
-- Asynchronous API Design: Building non-blocking endpoints for AI inference.  
-- Local Inference Optimization: Managing Llama 3 hardware requirements via Ollama.  
-
----
-
-## Future Roadmap (V2)
-- Multimodal Vision: Processing charts and graphs via Llava.  
-- Multi-Paper Comparison: Side-by-side reasoning mode.  
-- Citation Mapping: Highlighting exactly which page the AI is quoting.  
-
----
-## Project Structure
---
-
-│
-├── app/
-│   └── new_covenant.py          # Main Streamlit application (UI + RAG pipeline)
-│
-├── core/
-│   ├── rag_pipeline.py          # RAG logic (retrieval + generation)
-│   └── embeddings.py            # Embedding + vector store setup
-│
-├── data/
-│   ├── temp/                    # Runtime PDF storage (auto-generated)
-│   └── chroma_db/               # Persistent vector database
-│
-├── legacy/
-│   ├── app.py                   # Original UI (deprecated)
-│   ├── main.py                  # FastAPI backend (deprecated)
-│   └── rag_logic.py             # Initial modular logic
-│
-├── requirements.txt             # Dependencies (Streamlit Cloud ready)
-├── README.md                    # Documentation & portfolio overview
-├── Dockerfile                   # Container config (legacy / optional)
-└── .gitattributes               # Repository config
---
+- **Multimodal:** extract figures and tables and describe them with a vision-language model so charts become searchable. Today the pipeline is text-only.
+- **Evaluation:** a small benchmark of questions with known answer pages to measure retrieval recall and citation accuracy.
+- **Local inference option:** an Ollama backend so documents never leave the machine.
 
 ## License
-MIT License  
 
-Copyright (c) 2026 Jaellynda  
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
----
-
-
+[MIT](LICENSE)
